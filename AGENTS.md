@@ -1,3 +1,6 @@
+Read brain.md and backend.md ( both file are  inside docs folder of root ) before any task. Don't scan the whole project.
+
+
 <!-- BEGIN:nextjs-agent-rules -->
 
 ## This is NOT the Next.js you know

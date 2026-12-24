@@ -1,0 +1,160 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+
+// Prowider: lead generation and automatic distribution
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ---------- Enums ----------
+
+enum LeadStatus {
+  ASSIGNED           // delivered to exactly 3 providers
+  PENDING_ALLOCATION // rules could not be met; see pendingReason
+}
+
+enum PaymentStatus {
+  PENDING // created by /api/subscribe
+  SUCCESS // set only by a verified webhook
+  FAILED
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED // can be retried
+}
+
+// ---------- Setup data ----------
+
+model Service {
+  id        Int               @id // seeded as 1, 2, 3
+  name      String            @unique
+  providers ProviderService[]
+  leads     Lead[]
+  rotation  RotationState?
+}
+
+model Provider {
+  id           Int     @id // seeded as 1..8
+  name         String  @unique
+  isActive     Boolean @default(true) // inactive providers get no new leads
+  monthlyQuota Int     @default(10)
+
+  // Quota counter. If quotaPeriod is not the current month, treat quotaUsed as 0.
+  // A successful payment sets quotaUsed back to 0.
+  quotaUsed   Int    @default(0)
+  quotaPeriod String // "YYYY-MM"
+
+  subscriptionActive Boolean @default(false)
+
+  services    ProviderService[]
+  assignments LeadAssignment[]
+  payments    Payment[]
+}
+
+// Allocation rules are stored here, so they survive restarts.
+model ProviderService {
+  providerId  Int
+  serviceId   Int
+  isMandatory Boolean @default(false) // true: P1 (S1, S3), P4 (S3), P5 (S2)
+
+  provider Provider @relation(fields: [providerId], references: [id])
+  service  Service  @relation(fields: [serviceId], references: [id])
+
+  @@id([providerId, serviceId])
+  @@index([serviceId])
+}
+
+// One row per service. Lock it (SELECT ... FOR UPDATE) during allocation
+// so two requests cannot read the same rotation position.
+model RotationState {
+  serviceId      Int     @id
+  lastProviderId Int? // last non-mandatory provider picked
+  service        Service @relation(fields: [serviceId], references: [id])
+}
+
+// ---------- Leads ----------
+
+model Lead {
+  id            String     @id @default(cuid())
+  customerName  String
+  mobile        String // normalise to 10 digits before saving
+  city          String
+  description   String
+  serviceId     Int
+  status        LeadStatus @default(PENDING_ALLOCATION)
+  pendingReason String?
+  createdAt     DateTime   @default(now())
+
+  service     Service          @relation(fields: [serviceId], references: [id])
+  assignments LeadAssignment[]
+
+  @@unique([mobile, serviceId]) // duplicate rule, enforced by the database
+  @@index([status])
+  @@index([createdAt])
+}
+
+model LeadAssignment {
+  id         String   @id @default(cuid())
+  leadId     String
+  providerId Int
+  createdAt  DateTime @default(now())
+
+  lead         Lead          @relation(fields: [leadId], references: [id])
+  provider     Provider      @relation(fields: [providerId], references: [id])
+  notification Notification?
+
+  @@unique([leadId, providerId]) // same provider never gets a lead twice
+  @@index([providerId, createdAt])
+}
+
+// Saved in the same transaction as the assignment; email is sent afterwards.
+// A retry updates this row, so it never creates a new assignment.
+model Notification {
+  id           String             @id @default(cuid())
+  assignmentId String             @unique
+  status       NotificationStatus @default(PENDING)
+  attempts     Int                @default(0)
+  lastError    String?
+  updatedAt    DateTime           @updatedAt
+
+  assignment LeadAssignment @relation(fields: [assignmentId], references: [id])
+
+  @@index([status])
+}
+
+// ---------- Payments ----------
+
+model Payment {
+  id         String        @id @default(cuid())
+  providerId Int
+  status     PaymentStatus @default(PENDING)
+  createdAt  DateTime      @default(now())
+  updatedAt  DateTime      @updatedAt
+
+  provider Provider       @relation(fields: [providerId], references: [id])
+  events   PaymentEvent[]
+}
+
+// History of verified webhook events.
+model PaymentEvent {
+  id        String   @id @default(cuid())
+  eventId   String   @unique // blocks processing the same event twice
+  paymentId String
+  type      String // payment.success or payment.failed
+  payload   Json
+  createdAt DateTime @default(now())
+
+  payment Payment @relation(fields: [paymentId], references: [id])
+
+  @@index([paymentId])
+}
